@@ -261,7 +261,11 @@ function rawFeatures(g: Game, ws: WeekStats): number[] {
   const age = g.days_since_release;
   const nl = est ? 0 : 1;
   const kp = kindProbs(ws);
-  const nlSlope = !est && act.length >= 2 ? clip(logFit(act).slope, -0.3, 0.6) : 0;
+  // A 2-4 day launch slope is mostly launch-decay noise, not a trend: shrink
+  // it toward 0 by how many days were actually observed (mirrors the
+  // slope_shrunk factor). Without this, a 2-day launch that happens to rise
+  // steeply reads as a strong grower and crowds out established growers.
+  const nlSlope = !est && act.length >= 2 ? clip(logFit(act).slope, -0.3, 0.6) * (nz / (nz + 3)) : 0;
 
   return [
     clip(slope14, -0.15, 0.3), // slope
@@ -352,10 +356,18 @@ function rankSnapshot(snap: { games: Game[] }): string[] {
   const eligible = games.filter((g) => g.visits < 25000);
   if (eligible.length === 0) return [];
   const ws = weekStats(games);
-  const scored = eligible.map((g) => ({
-    id: g.id,
-    p: breakoutProb(rawFeatures(g, ws)),
-  }));
+  const kp = kindProbs(ws);
+  const scored = eligible.map((g) => {
+    const p = breakoutProb(rawFeatures(g, ws));
+    const nz = g.daily_visits.filter((v) => v > 0).length;
+    // A new launch is a much rarer breakout in a quiet week (base rate
+    // 0.033) than in a viral one (0.133), and the fitted nl x quiet
+    // interaction barely prices that in: discount launch probabilities a
+    // little in proportion to P(quiet). Kept small (0.2): a larger discount
+    // demotes genuine one-day breakouts (p05's g75490) and regresses.
+    const nl = nz < 7 ? 1 - 0.2 * kp.quiet : 1;
+    return { id: g.id, p: p * nl };
+  });
   scored.sort((a, b) => (b.p - a.p) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const sortedP = scored.slice(0, 10).map((s) => s.p);
   const e = expectedPoints(sortedP, bDist(ws));
